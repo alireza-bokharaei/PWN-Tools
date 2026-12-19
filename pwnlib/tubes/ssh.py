@@ -1,11 +1,8 @@
-from __future__ import absolute_import
-from __future__ import division
-
 import logging
 import os
+import pathlib
 import re
 import shutil
-import six
 import string
 import sys
 import tarfile
@@ -13,7 +10,9 @@ import tempfile
 import threading
 import time
 
-from pwnlib import term
+from io import StringIO, BytesIO
+
+from pwnlib import atexit, term
 from pwnlib.context import context, LocalContext
 from pwnlib.exception import PwnlibException
 from pwnlib.log import Logger
@@ -68,7 +67,7 @@ class ssh_channel(sock):
         self.env  = env
         self.process = process
         self.cwd  = cwd or '.'
-        if isinstance(cwd, six.text_type):
+        if isinstance(cwd, str):
             cwd = packing._need_bytes(cwd, 2, 0x80)
 
         env = env or {}
@@ -76,7 +75,7 @@ class ssh_channel(sock):
 
         if isinstance(process, (list, tuple)):
             process = b' '.join(sh_string(packing._need_bytes(s, 2, 0x80)) for s in process)
-        if isinstance(process, six.text_type):
+        if isinstance(process, str):
             process = packing._need_bytes(process, 2, 0x80)
 
         if process and cwd:
@@ -441,14 +440,39 @@ class ssh_connecter(sock):
         # keep the parent from being garbage collected in some cases
         self.parent = parent
 
+        # keep reference to tunnel process to avoid garbage collection
+        self.tunnel = None
+
         self.host  = parent.host
         self.rhost = host
         self.rport = port
 
+        import paramiko.ssh_exception
         msg = 'Connecting to %s:%d via SSH to %s' % (self.rhost, self.rport, self.host)
         with self.waitfor(msg) as h:
             try:
                 self.sock = parent.transport.open_channel('direct-tcpip', (host, port), ('127.0.0.1', 0))
+            except paramiko.ssh_exception.ChannelException as e:
+                # Workaround AllowTcpForwarding no in sshd_config
+                if e.args != (1, 'Administratively prohibited'):
+                    self.exception(str(e))
+                    raise e
+                
+                self.debug('Failed to open channel, trying to connect to remote port manually using netcat or bash.')
+                ncats = ['nc', 'ncat', 'netcat']
+                cmd = []
+                for ncat in ncats:
+                    if parent.which(ncat):
+                        cmd = [ncat, host, str(port)]
+                        break
+                else:
+                    if parent.which('bash'):
+                        cmd = ['bash', '-c', 'exec 3<>/dev/tcp/{}/{}; cat <&3 & cat >&3; kill $!'.format(host, port)]
+                    else:
+                        self.exception('Could not find nc, ncat, netcat, or bash on remote. Cannot connect to remote port.')
+                        raise
+                self.tunnel = parent.process(cmd)
+                self.sock = self.tunnel.sock
             except Exception as e:
                 self.exception(str(e))
                 raise
@@ -483,41 +507,56 @@ class ssh_listener(sock):
         self.parent = parent
 
         self.host = parent.host
+        self.bind_address = bind_address
+        self.port_forwarding_requested = False
 
         try:
             self.port = parent.transport.request_port_forward(bind_address, port)
+            self.port_forwarding_requested = True
 
         except Exception:
-            h.failure('Failed create a port forwarding')
+            self.exception(f'Failed to create a port forwarding from {bind_address}:{port} via SSH listener to {self.host}')
             raise
 
         def accepter():
             msg = 'Waiting on port %d via SSH to %s' % (self.port, self.host)
             h   = self.waitfor(msg)
-            try:
-                self.sock = parent.transport.accept()
-                parent.transport.cancel_port_forward(bind_address, self.port)
-            except Exception:
-                self.sock = None
-                h.failure()
-                self.exception('Failed to get a connection')
-                return
+            t = Timeout(self.timeout)
+            with t.countdown():
+                while t.timeout:
+                    try:
+                        child_sock = parent.transport.accept(0.5)
+                        # If accept's timeout is reached, just try again.
+                        # This allows us to check if the port forwarding was cancelled in the meantime.
+                        if child_sock is None:
+                            if self.port_forwarding_requested:
+                                continue
+                            raise EOFError('Port forwarding was closed')
+                        self.sock = child_sock
 
-            self.rhost, self.rport = self.sock.origin_addr
-            h.success('Got connection from %s:%d' % (self.rhost, self.rport))
+                        parent.transport.cancel_port_forward(bind_address, self.port)
+                        self.port_forwarding_requested = False
+
+                        self.rhost, self.rport = self.sock.origin_addr
+                        h.success('Got connection from %s:%d' % (self.rhost, self.rport))
+                        return
+                    except Exception:
+                        break
+                self.sock = None
+                h.failure('Failed to get a connection')
 
         self._accepter = context.Thread(target = accepter)
         self._accepter.daemon = True
         self._accepter.start()
 
     def _close_msg(self):
-        self.info("Closed remote connection to %s:%d via SSH listener on port %d via %s" % (self.rhost, self.rport, self.port, self.host))
+        self.info("Closed remote connection from %s:%d via SSH listener on port %d via %s" % (self.rhost, self.rport, self.port, self.host))
 
     def spawn_process(self, *args, **kwargs):
         self.error("Cannot use spawn_process on an SSH channel.""")
 
     def wait_for_connection(self):
-        """Blocks until a connection has been established."""
+        """Blocks until a connection has been established or the timeout is reached."""
         _ = self.sock
         return self
 
@@ -529,11 +568,23 @@ class ssh_listener(sock):
             pass
         while self._accepter.is_alive():
             self._accepter.join(timeout=0.1)
-        return self.__dict__.get('sock')
+        sock = self.__dict__.get('sock')
+        if sock:
+            self.settimeout(self.timeout)
+        return sock
 
     @sock.setter
     def sock(self, s):
         self.__dict__['sock'] = s
+
+    def close(self):
+        if self.port_forwarding_requested:
+            self.parent.transport.cancel_port_forward(self.bind_address, self.port)
+            self.port_forwarding_requested = False
+        # The accepter thread could not be started if an exception was raised during the initialization of the server.
+        if hasattr(self, "_accepter") and self._accepter is not None:
+            self._accepter.join(timeout=self.timeout)
+        super().close()
 
 
 class ssh(Timeout, Logger):
@@ -569,12 +620,14 @@ class ssh(Timeout, Logger):
     pid = None
 
     _cwd = '.'
+    _sep = '/'
+    _pathlib = pathlib.PurePosixPath
     _tried_sftp = False
 
     def __init__(self, user=None, host=None, port=22, password=None, key=None,
                  keyfile=None, proxy_command=None, proxy_sock=None, level=None,
                  cache=True, ssh_agent=False, ignore_config=False, raw=False, 
-                 auth_none=False, *a, **kw):
+                 auth_none=False, disabled_algorithms=None, *a, **kw):
         """Creates a new ssh connection.
 
         Arguments:
@@ -593,6 +646,9 @@ class ssh(Timeout, Logger):
             ignore_config(bool): If :const:`True`, disable usage of ~/.ssh/config and ~/.ssh/authorized_keys
             raw(bool): If :const:`True`, assume a non-standard shell and don't probe the environment
             auth_none(bool): If :const:`True`, try to authenticate with no authentication methods
+            disabled_algorithms(dict):
+                Mapping of algorithm type and list of algorithm identifiers to disable.
+                See :class:`paramiko.transport.Transport` for more information.
 
         NOTE: The proxy_command and proxy_sock arguments is only available if a
         fairly new version of paramiko is used.
@@ -607,6 +663,41 @@ class ssh(Timeout, Logger):
             >>> s2 = ssh(host='example.pwnme', proxy_sock=r1.sock)
             >>> r2 = s2.remote('localhost', 22) # and so on...
             >>> for x in r2, s2, r1, s1: x.close()
+
+        You can authenticate using a password, a private key, or an ssh agent.
+        By default the constructor will attempt to parse ``~/.ssh/config`` for configuration. You can disable this with ``ignore_config=True``.
+        
+        ::
+
+            >>> s = ssh(user='bandit0', host='bandit.labs.overthewire.org', password='bandit0', port=2220)
+
+        The private key can be passed as a string or as a file:
+
+        .. doctest::
+
+            >>> s = ssh(user='travis', host='example.pwnme', keyfile='~/.ssh/travis')
+            >>> s.whoami()
+            b'travis'
+            >>> s.close()
+
+            >>> s = ssh(user='travis', host='example.pwnme', key=open(os.path.expanduser('~/.ssh/travis')).read())
+            >>> s.whoami()
+            b'travis'
+            >>> s.close()
+
+        You have to wrap the key in a :class:`paramiko.pkey.PKey` object yourself if your key requires a password:
+
+        ::
+
+            >>> from paramiko import Ed25519Key
+            >>> from io import StringIO
+            >>> key_str = "..."  # some private key
+            >>> key = Ed25519Key.from_private_key(StringIO(key_str), password='somepassword')
+            >>> s = ssh(user='travis', host='example.pwnme', key=key, ignore_config=True)
+
+            >>> key = Ed25519Key.from_private_key(open(os.path.expanduser('~/.ssh/travis')), password='somepassword')
+            >>> s = ssh(user='travis', host='example.pwnme', key=key, ignore_config=True)
+
         """
         super(ssh, self).__init__(*a, **kw)
 
@@ -635,6 +726,10 @@ class ssh(Timeout, Logger):
 
         misc.mkdir_p(self._cachedir)
 
+        if context.os == 'windows':
+            self._sep = '\\'
+            self._pathlib = pathlib.PureWindowsPath    
+
         import paramiko
 
         # Make a basic attempt to parse the ssh_config file
@@ -655,6 +750,22 @@ class ssh(Timeout, Logger):
                         keyfile = None
         except Exception as e:
             self.debug("An error occurred while parsing ~/.ssh/config:\n%s" % e)
+
+        # Create paramiko.PKey if key is provided as str or bytes
+        if isinstance(key, (str, bytes, bytearray)):
+            key = packing._need_text(key, 2)
+            file_object = StringIO(key)
+
+            for key_class in (paramiko.RSAKey, paramiko.ECDSAKey, paramiko.Ed25519Key):
+                try:
+                    file_object.seek(0)
+                    key = key_class.from_private_key(file_object)
+                    self.debug('SSH key string converted to paramiko.%s', type(key).__name__)
+                    break
+                except paramiko.SSHException:
+                    continue
+            else:
+                self.error('Could not convert key str to paramiko.PKey')
 
         keyfiles = [os.path.expanduser(keyfile)] if keyfile else []
 
@@ -682,12 +793,12 @@ class ssh(Timeout, Logger):
                 proxy_sock = None
 
             try:
-                self.client.connect(host, port, user, password, key, keyfiles, self.timeout, allow_agent=ssh_agent, compress=True, sock=proxy_sock, look_for_keys=not ignore_config)
+                self.client.connect(host, port, user, password, key, keyfiles, self.timeout, allow_agent=ssh_agent, compress=True, sock=proxy_sock, look_for_keys=not ignore_config, disabled_algorithms=disabled_algorithms)
             except paramiko.BadHostKeyException as e:
-                self.error("Remote host %(host)s is using a different key than stated in known_hosts\n"
-                           "    To remove the existing entry from your known_hosts and trust the new key, run the following commands:\n"
-                           "        $ ssh-keygen -R %(host)s\n"
-                           "        $ ssh-keygen -R [%(host)s]:%(port)s" % locals())
+                self.error(f"""Remote host {host} is using a different key than stated in known_hosts
+    To remove the existing entry from your known_hosts and trust the new key, run the following commands:
+        $ ssh-keygen -R {host}
+        $ ssh-keygen -R [{host}]:{port}""")
             except paramiko.SSHException as e:
                 if user and auth_none and str(e) == "No authentication methods available":
                     self.client.get_transport().auth_none(user)
@@ -698,6 +809,8 @@ class ssh(Timeout, Logger):
             self.transport = self.client.get_transport()
             self.transport.use_compression(True)
 
+            self.fingerprint = self.transport.get_remote_server_key().get_fingerprint().hex()
+
             h.success()
 
         if self.raw:
@@ -707,7 +820,7 @@ class ssh(Timeout, Logger):
 
         if self.sftp:
             with context.quiet:
-                self.cwd = packing._decode(self.pwd())
+                self.cwd = packing._decode(self.pwd(tty=False))
         else:
             self.cwd = '.'
 
@@ -940,7 +1053,7 @@ class ssh(Timeout, Logger):
         """
         cwd = cwd or self.cwd
         script = misc._create_execve_script(argv=argv, executable=executable,
-                cwd=cwd, env=env, stdin=stdin, stdout=stdout, stderr=stderr,
+                cwd=cwd, env=env, which=self.which, stdin=stdin, stdout=stdout, stderr=stderr,
                 ignore_environ=ignore_environ, preexec_fn=preexec_fn, preexec_args=preexec_args,
                 aslr=aslr, setuid=setuid, shell=shell, log=self)
 
@@ -957,6 +1070,7 @@ class ssh(Timeout, Logger):
             self.upload_data(script, tmpfile)
             return tmpfile
 
+        executable = executable or argv[0]
         if self.isEnabledFor(logging.DEBUG):
             execve_repr = "execve(%r, %s, %s)" % (executable,
                                                   argv,
@@ -1042,14 +1156,15 @@ class ssh(Timeout, Logger):
         system which adds the current working directory to the end of ``$PATH``.
         """
         # If name is a path, do not attempt to resolve it.
-        if os.path.sep in program:
+        if self._sep in program:
             return program
 
         program = packing._encode(program)
+        pathsep = self._sep.encode()
 
         result = self.system(b'export PATH=$PATH:$PWD; command -v ' + program).recvall().strip()
 
-        if (b'/' + program) not in result:
+        if (pathsep + program) not in result:
             return None
 
         return packing._decode(result)
@@ -1148,7 +1263,7 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
                 cwd = wd
 
         with context.local(log_level = 'ERROR'):
-            c = self.run(process, tty, cwd = cwd, env = env, timeout = Timeout.default)
+            c = self.system(process, tty, cwd = cwd, env = env, timeout = Timeout.default)
             data = c.recvall()
             retcode = c.wait()
             c.close()
@@ -1194,8 +1309,26 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
             >>> a = remote(s.host, l.port)
             >>> a=a; b = l.wait_for_connection()  # a=a; prevents hangs
             >>> a.sendline(b'Hello')
-            >>> print(repr(b.recvline()))
+            >>> b.recvline()
             b'Hello\n'
+            >>> b.close()
+
+            Listening can be aborted by closing the listener:
+
+            >>> l = s.listen_remote()
+            >>> l.close()
+            >>> l.sock is None
+            True
+
+            If no connection is made before the timeout, then :meth:`wait_for_connection` will
+            return a :class:`pwnlib.tubes.ssh.ssh_connecter` object which is not connected.
+            Calling :meth:`ssh_connecter.wait_for_connection` again on the same listener after the
+            timeout is a no-op. You have to create a new listener to accept new connections.
+
+            >>> l = s.listen_remote(timeout = 0.5)
+            >>> b = l.wait_for_connection()
+            >>> b.connected()
+            False
         """
 
         return ssh_listener(self, bind_address, port, timeout, level=self.level)
@@ -1211,7 +1344,7 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
             >>> print(repr(s['echo hello']))
             b'hello'
         """
-        return self.run(attr).recvall().strip()
+        return self.system(attr).recvall().strip()
 
     def __call__(self, attr):
         """Permits function-style access to run commands over SSH
@@ -1222,10 +1355,12 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
             >>> print(repr(s('echo hello')))
             b'hello'
         """
-        return self.run(attr).recvall().strip()
+        return self.system(attr).recvall().strip()
 
     def __getattr__(self, attr):
-        """Permits member access to run commands over SSH
+        """Permits member access to run commands over SSH.
+
+        Supports other keyword arguments which are passed to :meth:`.system`.
 
         Examples:
 
@@ -1236,6 +1371,8 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
             b'travis'
             >>> s.echo(['huh','yay','args'])
             b'huh yay args'
+            >>> s.echo('value: $MYENV', env={'MYENV':'the env'})
+            b'value: the env'
         """
         bad_attrs = [
             'trait_names',          # ipython tab-complete
@@ -1247,7 +1384,7 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
             raise AttributeError
 
         @LocalContext
-        def runner(*args):
+        def runner(*args, **kwargs):
             if len(args) == 1 and isinstance(args[0], (list, tuple)):
                 command = [attr]
                 command.extend(args[0])
@@ -1256,7 +1393,7 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
                 command.extend(args)
                 command = b' '.join(packing._need_bytes(arg, min_wrong=0x80) for arg in command)
 
-            return self.run(command).recvall().strip()
+            return self.system(command, **kwargs).recvall().strip()
         return runner
 
     def connected(self):
@@ -1356,7 +1493,7 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
 
         with context.local(log_level = 'ERROR'):
             cmd = 'cat < ' + sh_string(remote)
-            c = self.run(cmd)
+            c = self.system(cmd)
         data = b''
 
         while True:
@@ -1381,15 +1518,14 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
     def _download_to_cache(self, remote, p, fingerprint=True):
 
         with context.local(log_level='error'):
-            remote = self.readlink('-f',remote)
+            remote = self.readlink('-f', remote, tty=False)
         if not hasattr(remote, 'encode'):
             remote = remote.decode('utf-8')
 
         fingerprint = fingerprint and self._get_fingerprint(remote) or None
         if fingerprint is None:
-            local = os.path.normpath(remote)
-            local = os.path.basename(local)
-            local += time.strftime('-%Y-%m-%d-%H:%M:%S')
+            local = self._pathlib(remote).name
+            local += time.strftime('-%Y-%m-%d-%H%M%S')
             local = os.path.join(self._cachedir, local)
 
             self._download_raw(remote, local, p)
@@ -1457,7 +1593,8 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
 
 
         if not local:
-            local = os.path.basename(os.path.normpath(remote))
+            remote_str = remote.decode() if not hasattr(remote, 'encode') else remote
+            local = self._pathlib(remote_str).name
 
         with self.progress('Downloading %r to %r' % (remote, local)) as p:
             local_tmp = self._download_to_cache(remote, p)
@@ -1533,20 +1670,22 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
             Hello, world
         """
         data = packing._need_bytes(data)
+        if not hasattr(remote, 'encode'):
+            remote = remote.decode('utf-8')
         # If a relative path was provided, prepend the cwd
-        if os.path.normpath(remote) == os.path.basename(remote):
-            remote = os.path.join(self.cwd, remote)
+        remote_path = self._pathlib(remote)
+        if str(remote_path) == remote_path.name:
+            remote = str(self._pathlib(self.cwd) / remote)
 
         if self.sftp:
-            with tempfile.NamedTemporaryFile() as f:
-                f.write(data)
-                f.flush()
-                self.sftp.put(f.name, remote)
-                return
+            flo = BytesIO(data)
+            file_size = len(data)
+            self.sftp.putfo(flo, remote, file_size=file_size)
+            return
 
         with context.local(log_level = 'ERROR'):
             cmd = 'cat > ' + sh_string(remote)
-            s = self.run(cmd, tty=False)
+            s = self.system(cmd, tty=False)
             s.send(data)
             s.shutdown('send')
             data   = s.recvall()
@@ -1567,9 +1706,7 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
 
 
         if remote is None:
-            remote = os.path.normpath(filename)
-            remote = os.path.basename(remote)
-            remote = os.path.join(self.cwd, remote)
+            remote = str(self._pathlib(self.cwd) / self._pathlib(filename).name)
 
         with open(filename, 'rb') as fd:
             data = fd.read()
@@ -1608,7 +1745,7 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
                 remote_tar = self.mktemp('--suffix=.tar.gz')
                 self.upload_file(local_tar, remote_tar)
 
-                untar = self.run(b'cd %s && tar -xzf %s' % (sh_string(remote), sh_string(remote_tar)))
+                untar = self.system(b'cd %s && tar -xzf %s' % (sh_string(remote), sh_string(remote_tar)))
                 message = untar.recvrepeat(2)
 
                 if untar.wait() != 0:
@@ -1825,12 +1962,12 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
         """
         status = 0
 
-        if symlink and not isinstance(symlink, (six.binary_type, six.text_type)):
-            symlink = os.path.join(self.pwd(), b'*')
+        if symlink and not isinstance(symlink, (bytes, str)):
+            symlink = str(self._pathlib(self.pwd().decode()) / '*')
         if not hasattr(symlink, 'encode') and hasattr(symlink, 'decode'):
             symlink = symlink.decode('utf-8')
             
-        if isinstance(wd, six.text_type):
+        if isinstance(wd, str):
             wd = packing._need_bytes(wd, 2, 0x80)
 
         if not wd:
@@ -2104,7 +2241,7 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
         return self._ibt
 
     def _checksec_cache(self, value=None):
-        path = self._get_cachefile('%s-%s' % (self.host, self.port))
+        path = self._get_cachefile('%s-%s-%s' % (self.host, self.port, self.fingerprint))
 
         if value is not None:
             with open(path, 'w+') as f:
@@ -2122,16 +2259,18 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
             banner(bool): Whether to print the path to the ELF binary.
         """
         cached = self._checksec_cache()
+        checksec_header = "%s@%s:" % (self.user, self.host)
+
         if cached:
-            return cached
+            return '\n'.join((checksec_header, cached))
+
 
         red    = text.red
         green  = text.green
         yellow = text.yellow
 
         res = [
-            "%s@%s:" % (self.user, self.host),
-            "Distro".ljust(10) + ' '.join(self.distro),
+            "Distro:".ljust(10) + ' '.join(self.distro),
             "OS:".ljust(10) + self.os,
             "Arch:".ljust(10) + self.arch,
             "Version:".ljust(10) + '.'.join(map(str, self.version)),
@@ -2155,4 +2294,5 @@ from ctypes import *; libc = CDLL('libc.so.6'); print(libc.getenv(%r))
 
         cached = '\n'.join(res)
         self._checksec_cache(cached)
-        return cached
+
+        return '\n'.join((checksec_header, cached))

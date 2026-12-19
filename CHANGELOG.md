@@ -76,6 +76,7 @@ The table below shows which release corresponds to each branch, and what date th
 
 ## 5.0.0 (`dev`)
 
+- [#2827][2827] fix(rop): account for NUL terminator when sizing `AppendedArgument` strings
 - [#2798][2798] fix(flag, adb): NameError in `submit_flag` with a flag file and in `Kernel.enable_uart`
 - [#2780][2780] fix(encoders): handle unavailable xor encodings and fallback
 - [#2789][2789] feat(errno): support `-c/--context` to look up errno values for other architectures
@@ -142,6 +143,9 @@ The table below shows which release corresponds to each branch, and what date th
 - [#2750][2750] Fix DeprecationWarning with remote(ssl=True), checking remote certificates now
 - [#2761][2761] fix: don't truncate the last byte of `FileStructure.struntil`
 - [#2727][2727] feat(cli): add 'pwn errno --list' + perror-string lookup
+- [#2807][2807] elf: don't invert the zero-fill range when p_memsz < p_filesz
+- [#2811][2811] Allow aborting ssh.listen_remote() while waiting for a connection
+- [#2797][2797] Add `tube.recvlineafter` shortcut for `recvuntil` + `recvline`
 
 [2784]: https://github.com/Gallopsled/pwntools/pull/2784
 [2675]: https://github.com/Gallopsled/pwntools/pull/2675
@@ -182,6 +186,7 @@ The table below shows which release corresponds to each branch, and what date th
 [2682]: https://github.com/Gallopsled/pwntools/pull/2682
 [2671]: https://github.com/Gallopsled/pwntools/pull/2671
 [2686]: https://github.com/Gallopsled/pwntools/pull/2686
+[2706]: https://github.com/Gallopsled/pwntools/pull/2706
 [2655]: https://github.com/Gallopsled/pwntools/pull/2655
 [2689]: https://github.com/Gallopsled/pwntools/pull/2689
 [2713]: https://github.com/Gallopsled/pwntools/pull/2713
@@ -208,6 +213,10 @@ The table below shows which release corresponds to each branch, and what date th
 [2761]: https://github.com/Gallopsled/pwntools/pull/2761
 [2727]: https://github.com/Gallopsled/pwntools/pull/2727
 [2798]: https://github.com/Gallopsled/pwntools/pull/2798
+[2807]: https://github.com/Gallopsled/pwntools/pull/2807
+[2811]: https://github.com/Gallopsled/pwntools/pull/2811
+[2797]: https://github.com/Gallopsled/pwntools/pull/2797
+[2827]: https://github.com/Gallopsled/pwntools/pull/2827
 
 ## 4.15.1 (`stable`)
 

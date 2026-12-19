@@ -42,11 +42,19 @@ repo <https://github.com/Gallopsled/pwntools-binutils/>`__.
     $ wget https://raw.githubusercontent.com/Gallopsled/pwntools-binutils/master/macos/binutils-$ARCH.rb
     $ brew install ./binutils-$ARCH.rb
 
+Note: The pwntools/pwntools Homebrew tap is currently (August 2026) undergoing migration.
+If you encounter issues on Mac OS, try running ``export HOMEBREW_DEVELOPER="true"`` before ``brew install ...``.
+The actual resolution of the tap migration is still pending.
+
+
 Windows
 ^^^^^^^^^^^^^^^^
 
 Windows support is experimental. You can try installing a prebuilt version of binutils
 for your desired architecture from the `GNU Toolchains <https://gnutoolchains.com/>`__ project.
+
+Note: For x86 and x86_64, you should use the `ubuntu toolchain <https://gnutoolchains.com/ubuntu/>`__
+instead of the MinGW toolchains due to differences in the commandline handling.
 
 Alternate OSes
 ^^^^^^^^^^^^^^^^

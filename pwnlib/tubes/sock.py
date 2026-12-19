@@ -1,9 +1,5 @@
-from __future__ import absolute_import
-from __future__ import division
-
 import errno
 import select
-import six
 import socket
 
 from pwnlib.log import getLogger
@@ -13,6 +9,8 @@ log = getLogger(__name__)
 
 class sock(tube):
     """Base type used for :class:`.tubes.remote` and :class:`.tubes.listen` classes"""
+
+    sock: socket.socket
 
     def __init__(self, *args, **kwargs):
         super(sock, self).__init__(*args, **kwargs)
@@ -26,7 +24,7 @@ class sock(tube):
         """
 
         if getattr(self, 'type', None) == socket.SOCK_DGRAM:
-            self.error("UDP sockets does not supports recvall")
+            self.error("UDP sockets do not support recvall")
         else:
             return super(sock, self).recvall(timeout)
 
@@ -212,7 +210,7 @@ class sock(tube):
 
     @classmethod
     def _get_family(cls, fam):
-        if isinstance(fam, six.integer_types):
+        if isinstance(fam, int):
             pass
         elif fam == 'any':
             fam = socket.AF_UNSPEC
@@ -229,7 +227,7 @@ class sock(tube):
 
     @classmethod
     def _get_type(cls, typ):
-        if isinstance(typ, six.integer_types):
+        if isinstance(typ, int):
             pass
         elif typ == "tcp":
             typ = socket.SOCK_STREAM

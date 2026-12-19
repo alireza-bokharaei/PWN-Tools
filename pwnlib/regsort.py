@@ -1,10 +1,6 @@
-# -*- coding: utf-8 -*-
 """
 Topographical sort
 """
-from __future__ import absolute_import
-from __future__ import division
-
 from collections import OrderedDict
 from collections import defaultdict
 from random import randint
@@ -166,7 +162,7 @@ def regsort(in_out, all_regs, mapping = None, tmp = None, xchg = True, randomize
             Indicates the existence of an instruction which can swap the
             contents of two registers without use of a third register.
             If ``bool(xchg)==False``, this mode is disabled.
-        random(bool):
+        randomize(bool):
             Randomize as much as possible about the order or registers.
 
     Returns:

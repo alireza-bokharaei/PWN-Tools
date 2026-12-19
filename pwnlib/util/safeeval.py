@@ -1,4 +1,5 @@
-from __future__ import division
+from types import CodeType
+from typing import Any
 
 _const_codes = [
     'POP_TOP','ROT_TWO','ROT_THREE','ROT_FOUR','DUP_TOP',
@@ -21,9 +22,7 @@ _expr_codes = _const_codes + [
 
 _values_codes = _expr_codes + ['LOAD_NAME']
 
-import six
-
-def _get_opcodes(codeobj):
+def _get_opcodes(codeobj: CodeType) -> list[int]:
     """_get_opcodes(codeobj) -> [opcodes]
 
     Extract the actual opcodes as a list from a code object
@@ -33,21 +32,9 @@ def _get_opcodes(codeobj):
     [...100, 100, 103, 83]
     """
     import dis
-    if hasattr(dis, 'get_instructions'):
-        return [ins.opcode for ins in dis.get_instructions(codeobj)]
-    i = 0
-    opcodes = []
-    s = codeobj.co_code
-    while i < len(s):
-        code = six.indexbytes(s, i)
-        opcodes.append(code)
-        if code >= dis.HAVE_ARGUMENT:
-            i += 3
-        else:
-            i += 1
-    return opcodes
+    return [ins.opcode for ins in dis.get_instructions(codeobj)]
 
-def test_expr(expr, allowed_codes):
+def test_expr(expr: str, allowed_codes: list[str]) -> CodeType:
     """test_expr(expr, allowed_codes) -> codeobj
 
     Test that the expression contains only the listed opcodes.
@@ -66,7 +53,7 @@ def test_expr(expr, allowed_codes):
             raise ValueError("opcode %s not allowed" % dis.opname[code])
     return c
 
-def const(expr):
+def const(expr: str) -> Any:
     """const(expression) -> value
 
     Safe Python constant evaluation
@@ -94,7 +81,7 @@ def const(expr):
     c = test_expr(expr, _const_codes)
     return eval(c)
 
-def expr(expr):
+def expr(expr: str) -> Any:
     """expr(expression) -> value
 
     Safe Python expression evaluation
@@ -118,7 +105,7 @@ def expr(expr):
     c = test_expr(expr, _expr_codes)
     return eval(c)
 
-def values(expr, env):
+def values(expr: str, env: dict[str, Any]) -> Any:
     """values(expression, dict) -> value
 
     Safe Python expression evaluation

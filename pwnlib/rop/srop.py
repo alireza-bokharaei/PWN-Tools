@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 r"""
 Sigreturn ROP (SROP)
 
@@ -15,7 +14,7 @@ i386 Example:
 
     Let's just print a message out using SROP.
 
-    >>> message = "Hello, World\\n"
+    >>> message = r"Hello, World\n"
 
     First, we'll create our example binary.
     It just reads some data onto the stack, and invokes
@@ -159,9 +158,6 @@ Mipsel Example:
     0
 
 """
-from __future__ import absolute_import
-from __future__ import division
-
 from collections import namedtuple
 
 from pwnlib.abi import ABI
@@ -253,7 +249,7 @@ syscall_instructions = {
     'mips': ['syscall']
 }
 
-class SigreturnFrame(dict):
+class SigreturnFrame(dict[str, int]):
     r"""
     Crafts a sigreturn frame with values that are loaded up into
     registers.
@@ -354,11 +350,10 @@ class SigreturnFrame(dict):
         [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16384, 0, 4096, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 226, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1179680769, 528]
     """
 
-    arch = None
-    frame = None
-    size  = 0
-    _regs = []
-    endian = None
+    arch: str = ""
+    size: int = 0
+    _regs: list[str] = []
+    endian: str = ""
 
     @LocalContext
     def __init__(self):

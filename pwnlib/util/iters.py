@@ -1,9 +1,6 @@
 """
 This module includes and extends the standard module :mod:`itertools`.
 """
-from __future__ import absolute_import
-from __future__ import division
-
 import collections
 import copy
 import marshal
@@ -13,7 +10,6 @@ import random
 import time
 import types
 from itertools import *
-from six.moves import map, filter, filterfalse, range, zip, zip_longest
 
 from pwnlib.context import context
 from pwnlib.log import getLogger
@@ -54,11 +50,8 @@ __all__ = [
     'cycle'                                  ,
     'dropwhile'                              ,
     'groupby'                                ,
-    'filter'                                 ,
     'filterfalse'                            ,
-    'map'                                    ,
     'islice'                                 ,
-    'zip'                                    ,
     'zip_longest'                            ,
     'permutations'                           ,
     'product'                                ,
@@ -345,28 +338,6 @@ def repeat_func(func, *args, **kwargs):
                        )
     else:
         return starmap(func, repeat(args))
-
-def pairwise(iterable):
-    """pairwise(iterable) -> iterator
-
-    Arguments:
-      iterable:  An iterable.
-
-    Returns:
-      An iterator whoose elements are pairs of neighbouring elements of
-      `iterable`.
-
-    Examples:
-
-      >>> list(pairwise([1, 2, 3, 4]))
-      [(1, 2), (2, 3), (3, 4)]
-      >>> i = starmap(operator.add, pairwise(count()))
-      >>> take(5, i)
-      [1, 3, 5, 7, 9]
-    """
-    a, b = tee(iterable)
-    next(b, None)
-    return zip(a, b)
 
 def group(n, iterable, fill_value = None):
     """group(n, iterable, fill_value = None) -> iterator
@@ -905,6 +876,9 @@ def mbruteforce(func, alphabet, length, method = 'upto', start = None, threads =
       threads: Amount of threads to spawn, default is the amount of cores.
 
     Example:
+
+    .. doctest::
+      :options: +POSIX +TODO
 
       >>> mbruteforce(lambda x: x == 'hello', string.ascii_lowercase, length = 10)
       'hello'
