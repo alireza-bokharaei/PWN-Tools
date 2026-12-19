@@ -45,7 +45,7 @@ jobs:
         echo "date=$(/bin/date -u "+%Y%m%d%H%M%S")" >> $GITHUB_OUTPUT
 
     - name: Cache for libcdb requests
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/libcdb-cache
         key: libcdb-python${{ matrix.python_version }}-${{ steps.fix-perms.outputs.date }}
@@ -69,7 +69,7 @@ jobs:
         gdb --batch --quiet --nx --nh --ex 'py import rpyc; print(rpyc.version.version)'
     
     - name: Cache for pip
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       if: matrix.python_version == '2.7'
       with:
         path: ~/.cache/pip
